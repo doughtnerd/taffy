@@ -161,9 +161,8 @@ pub(super) fn align_and_position_item(
         .or(padding_border_size.map(Some))
         .maybe_max(padding_border_size)
         .maybe_apply_aspect_ratio(aspect_ratio);
-    let max_size = style
-        .max_size()
-        .maybe_resolve(containing_block_size, |val, basis| tree.calc(val, basis))
+    let max_size = tree
+        .resolve_max_size(style.max_size(), containing_block_size.map(Some))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
 

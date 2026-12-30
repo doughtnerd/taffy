@@ -44,14 +44,35 @@ impl MaybeResolve<Option<f32>, Option<f32>> for LengthPercentageAuto {
     /// Converts the given [`LengthPercentageAuto`] into an absolute length
     /// Can return `None`
     fn maybe_resolve(self, context: Option<f32>, calc: impl Fn(CalcHandle, f32) -> f32) -> Option<f32> {
-        match self.0.tag() {
-            CompactLength::AUTO_TAG => None,
-            CompactLength::LENGTH_TAG => Some(self.0.value()),
-            CompactLength::PERCENT_TAG => context.map(|dim| dim * self.0.value()),
-            #[cfg(feature = "calc")]
-            _ if self.0.is_plain_calc() => context.map(|dim| calc(self.0.calc_value(), dim)),
-            _ => unreachable!(),
-        }
+        resolve_length_percentage_auto(self, context, |handle, basis| basis.map(|basis| calc(handle, basis)))
+    }
+}
+
+/// Resolves a length with a `calc` callback that can also handle an indefinite basis.
+pub(crate) fn resolve_length_percentage_auto(
+    length: LengthPercentageAuto,
+    basis: Option<f32>,
+    _calc: impl Fn(CalcHandle, Option<f32>) -> Option<f32>,
+) -> Option<f32> {
+    match length.0.tag() {
+        CompactLength::AUTO_TAG => None,
+        CompactLength::LENGTH_TAG => Some(length.0.value()),
+        CompactLength::PERCENT_TAG => basis.map(|basis| basis * length.0.value()),
+        #[cfg(feature = "calc")]
+        _ if length.0.is_plain_calc() => _calc(length.0.calc_value(), basis),
+        _ => unreachable!(),
+    }
+}
+
+/// Resolves maximum sizes, allowing explicitly registered absolute fallbacks for `calc()`.
+pub(crate) fn resolve_max_size(
+    size: Size<LengthPercentageAuto>,
+    basis: Size<Option<f32>>,
+    calc: impl Fn(CalcHandle, Option<f32>) -> Option<f32>,
+) -> Size<Option<f32>> {
+    Size {
+        width: resolve_length_percentage_auto(size.width, basis.width, &calc),
+        height: resolve_length_percentage_auto(size.height, basis.height, &calc),
     }
 }
 

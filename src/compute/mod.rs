@@ -37,7 +37,7 @@ pub(crate) mod flexbox;
 #[cfg(feature = "grid")]
 pub(crate) mod grid;
 
-pub use leaf::compute_leaf_layout;
+pub use leaf::{compute_leaf_layout, compute_leaf_layout_with_calc};
 pub use oof::{OofLayoutResult, compute_oof_layout, compute_oof_layout_for_area, resolve_static_offset};
 
 #[cfg(feature = "block_layout")]
@@ -225,9 +225,8 @@ fn compute_in_flow_root_layout(
                 .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
                 .maybe_apply_aspect_ratio(aspect_ratio)
                 .maybe_add(box_sizing_adjustment);
-            let max_size = style
-                .max_size()
-                .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
+            let max_size = tree
+                .resolve_max_size(style.max_size(), parent_size)
                 .maybe_apply_aspect_ratio(aspect_ratio)
                 .maybe_add(box_sizing_adjustment);
             let clamped_style_size = style

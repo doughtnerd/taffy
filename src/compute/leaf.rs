@@ -10,7 +10,7 @@ use crate::tree::{LayoutInput, LayoutOutput, SizingMode};
 use crate::util::MaybeMath;
 use crate::util::debug::debug_log;
 use crate::util::sys::f32_max;
-use crate::util::{MaybeResolve, ResolveOrZero};
+use crate::util::{MaybeResolve, ResolveOrZero, resolve_max_size};
 use crate::{BoxSizing, CoreStyle};
 use core::unreachable;
 
@@ -27,12 +27,33 @@ pub fn compute_leaf_layout<MeasureFunction>(
 where
     MeasureFunction: FnOnce(Size<Option<f32>>, Size<AvailableSpace>) -> Size<f32>,
 {
+    compute_leaf_layout_with_calc(
+        inputs,
+        style,
+        |handle, basis| basis.map(|basis| resolve_calc_value(handle, basis)),
+        measure_function,
+    )
+}
+
+/// Like [`compute_leaf_layout`], but also resolves explicit `calc()` fallbacks for indefinite maximum sizes.
+///
+/// The resolver receives `None` only for a maximum size with no percentage basis.
+pub fn compute_leaf_layout_with_calc<MeasureFunction>(
+    inputs: LayoutInput,
+    style: &impl CoreStyle,
+    resolve_calc: impl Fn(CalcHandle, Option<f32>) -> Option<f32>,
+    measure_function: MeasureFunction,
+) -> LayoutOutput
+where
+    MeasureFunction: FnOnce(Size<Option<f32>>, Size<AvailableSpace>) -> Size<f32>,
+{
     let LayoutInput { known_dimensions, parent_size, available_space, sizing_mode, run_mode, .. } = inputs;
+    let resolve_calc_value = |handle, basis| resolve_calc(handle, Some(basis)).unwrap_or(0.0);
 
     // Note: both horizontal and vertical percentage padding/borders are resolved against the container's inline size (i.e. width).
     // This is not a bug, but is how CSS is specified (see: https://developer.mozilla.org/en-US/docs/Web/CSS/padding#values)
-    let padding = style.padding().resolve_or_zero(parent_size.width, &resolve_calc_value);
-    let border = style.border().resolve_or_zero(parent_size.width, &resolve_calc_value);
+    let padding = style.padding().resolve_or_zero(parent_size.width, resolve_calc_value);
+    let border = style.border().resolve_or_zero(parent_size.width, resolve_calc_value);
     let padding_border = padding + border;
     let pb_sum = padding_border.sum_axes();
     let box_sizing_adjustment = if style.box_sizing() == BoxSizing::ContentBox { pb_sum } else { Size::ZERO };
@@ -50,16 +71,16 @@ where
             let aspect_ratio = style.aspect_ratio();
             let style_size = style
                 .size()
-                .maybe_resolve(parent_size, &resolve_calc_value)
+                .maybe_resolve(parent_size, resolve_calc_value)
                 .maybe_apply_aspect_ratio(aspect_ratio)
                 .maybe_add(box_sizing_adjustment);
             let style_min_size = style
                 .min_size()
-                .maybe_resolve(parent_size, &resolve_calc_value)
+                .maybe_resolve(parent_size, resolve_calc_value)
                 .maybe_apply_aspect_ratio(aspect_ratio)
                 .maybe_add(box_sizing_adjustment);
             let style_max_size =
-                style.max_size().maybe_resolve(parent_size, &resolve_calc_value).maybe_add(box_sizing_adjustment);
+                resolve_max_size(style.max_size(), parent_size, &resolve_calc).maybe_add(box_sizing_adjustment);
 
             let node_size = known_dimensions.or(style_size);
             (node_size, style_min_size, style_max_size, aspect_ratio)

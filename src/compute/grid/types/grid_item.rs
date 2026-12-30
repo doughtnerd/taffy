@@ -358,9 +358,8 @@ impl GridItem {
             // The size of the item is floored by its padding and border
             .or(padding_border_size.map(Some))
             .maybe_max(padding_border_size);
-        let max_size = self
-            .max_size
-            .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
+        let max_size = tree
+            .resolve_max_size(self.max_size, grid_area_size)
             .maybe_apply_aspect_ratio(aspect_ratio)
             .maybe_add(box_sizing_adjustment);
 
@@ -730,7 +729,7 @@ impl GridItem {
                 let max_size_basis = if self.is_replaced { basis.or(Some(0.0)) } else { basis };
                 let adjustment = box_sizing_adjustment.get(axis);
                 let min_size = min_size.maybe_resolve(basis, |val, basis| tree.calc(val, basis));
-                let max_size = max_size.maybe_resolve(max_size_basis, |val, basis| tree.calc(val, basis));
+                let max_size = tree.resolve_max_dimension(max_size, max_size_basis);
                 size.maybe_clamp(min_size.maybe_add(adjustment), max_size.maybe_add(adjustment))
             })
             .or_else(|| {

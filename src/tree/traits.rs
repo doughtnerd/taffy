@@ -131,7 +131,7 @@ use crate::CheapCloneStr;
 use crate::debug::debug_log;
 use crate::geometry::{AbsoluteAxis, Line, Size};
 use crate::style::CalcHandle;
-use crate::style::{AvailableSpace, CoreStyle, OofItemStyle};
+use crate::style::{AvailableSpace, CoreStyle, LengthPercentageAuto, OofItemStyle};
 #[cfg(feature = "flexbox")]
 use crate::style::{FlexboxContainerStyle, FlexboxItemStyle};
 #[cfg(feature = "grid")]
@@ -195,6 +195,11 @@ pub trait LayoutPartialTree: TraversePartialTree {
         let _ = val;
         let _ = basis;
         0.0
+    }
+
+    /// Resolve a maximum-size `calc()`. Without a percentage basis, return only an explicit absolute fallback.
+    fn resolve_max_size_calc(&self, val: CalcHandle, basis: Option<f32>) -> Option<f32> {
+        basis.map(|basis| self.resolve_calc_value(val, basis))
     }
 
     /// Set the node's unrounded layout
@@ -474,6 +479,70 @@ pub(crate) trait LayoutPartialTreeExt: LayoutPartialTree {
                 vertical_margins_are_collapsible,
             },
         )
+    }
+
+    /// Resolve a maximum size against the given percentage bases.
+    fn resolve_max_size(&self, size: Size<LengthPercentageAuto>, basis: Size<Option<f32>>) -> Size<Option<f32>> {
+        crate::util::resolve_max_size(size, basis, |val, basis| self.resolve_max_size_calc(val, basis))
+    }
+
+    /// Resolve a container's maximum sizes without re-clamping a dimension its parent already
+    /// assigned using an opted-in maximum.
+    fn resolve_max_size_for_layout(
+        &self,
+        size: Size<LengthPercentageAuto>,
+        inputs: LayoutInput,
+        aspect_ratio: Option<f32>,
+    ) -> Size<Option<f32>> {
+        let resolved = self.resolve_max_size(size, inputs.parent_size);
+        let transferred = resolved.maybe_apply_aspect_ratio(aspect_ratio);
+        if inputs.sizing_mode != SizingMode::ContentSize {
+            return transferred;
+        }
+
+        // Keep both explicit bounds through aspect-ratio transfer. Dropping one before
+        // the transfer could turn the other bound into a new limit on the assigned axis.
+        let opted_in = size.map(|value| self.has_max_size_fallback(value));
+        // A bound transferred from the other axis may not have been applied during stretch.
+        let assigned = inputs.known_dimensions.zip_map(opted_in, |known, opted_in| known.is_some() && opted_in);
+        transferred.zip_map(assigned, |limit, assigned| if assigned { None } else { limit })
+    }
+
+    /// Resolve a maximum again after layout, preserving the original basis for opted-in calculations.
+    #[cfg(feature = "flexbox")]
+    fn resolve_max_size_after_layout(
+        &self,
+        size: Size<LengthPercentageAuto>,
+        used_basis: Size<Option<f32>>,
+        definite_basis: Size<Option<f32>>,
+    ) -> Size<Option<f32>> {
+        let basis = size.zip_map(
+            used_basis.zip_map(definite_basis, |used, definite| (used, definite)),
+            |value, (used, definite)| {
+                if self.has_max_size_fallback(value) { definite } else { used }
+            },
+        );
+        self.resolve_max_size(size, basis)
+    }
+
+    /// Check whether a calculated maximum opted into an indefinite-basis fallback.
+    fn has_max_size_fallback(&self, value: LengthPercentageAuto) -> bool {
+        #[cfg(feature = "calc")]
+        {
+            let value = value.into_raw();
+            value.is_plain_calc() && self.resolve_max_size_calc(value.calc_value(), None).is_some()
+        }
+        #[cfg(not(feature = "calc"))]
+        {
+            let _ = value;
+            false
+        }
+    }
+
+    /// Resolve one axis of a maximum size.
+    #[cfg(feature = "grid")]
+    fn resolve_max_dimension(&self, size: LengthPercentageAuto, basis: Option<f32>) -> Option<f32> {
+        crate::util::resolve_length_percentage_auto(size, basis, |val, basis| self.resolve_max_size_calc(val, basis))
     }
 
     /// Alias to `resolve_calc_value` with a shorter function name
