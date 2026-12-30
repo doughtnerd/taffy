@@ -31,6 +31,8 @@ struct CalcSlot {
     generation: u32,
     /// The closure, if the slot holds one
     calc: Option<Box<dyn CalcFn>>,
+    /// The absolute maximum size when there is no percentage basis
+    indefinite_fallback: Option<f32>,
 }
 
 /// The `calc()` closures of a [`TaffyTree`](crate::TaffyTree)
@@ -51,16 +53,17 @@ impl core::fmt::Debug for CalcStore {
 
 impl CalcStore {
     /// Stores a closure and returns its handle
-    pub(crate) fn insert(&mut self, calc: Box<dyn CalcFn>) -> CalcHandle {
+    pub(crate) fn insert(&mut self, calc: Box<dyn CalcFn>, indefinite_fallback: Option<f32>) -> CalcHandle {
         let index = match self.free.pop() {
             Some(index) => index,
             None => {
-                self.slots.push(CalcSlot { generation: 1, calc: None });
+                self.slots.push(CalcSlot { generation: 1, calc: None, indefinite_fallback: None });
                 (self.slots.len() - 1) as u32
             }
         };
         let slot = &mut self.slots[index as usize];
         slot.calc = Some(calc);
+        slot.indefinite_fallback = indefinite_fallback;
         // Past the 3 tag bits; the generation is never 0, so neither is the handle
         let key = (u64::from(slot.generation) << 32) | u64::from(index);
         CalcHandle::from_bits(key << 3)
@@ -71,6 +74,7 @@ impl CalcStore {
         let Some(index) = self.index_of(handle) else { return false };
         let slot = &mut self.slots[index];
         slot.calc = None;
+        slot.indefinite_fallback = None;
         slot.generation = (slot.generation % GENERATION_MASK) + 1;
         self.free.push(index as u32);
         true
@@ -82,6 +86,11 @@ impl CalcStore {
             Some(calc) => calc(basis),
             None => 0.0,
         }
+    }
+
+    /// Resolves the absolute maximum for a live handle without a basis
+    pub(crate) fn indefinite_fallback(&self, handle: CalcHandle) -> Option<f32> {
+        self.index_of(handle).and_then(|index| self.slots[index].indefinite_fallback)
     }
 
     /// Empties the store
@@ -106,13 +115,16 @@ mod tests {
     #[test]
     fn removed_handles_stop_resolving() {
         let mut store = CalcStore::default();
-        let a = store.insert(Box::new(|basis| basis * 0.5));
+        let a = store.insert(Box::new(|basis| basis * 0.5), Some(30.0));
         assert_eq!(store.resolve(a, 100.0), 50.0);
+        assert_eq!(store.indefinite_fallback(a), Some(30.0));
         assert!(store.remove(a));
         assert!(!store.remove(a));
         assert_eq!(store.resolve(a, 100.0), 0.0);
-        let b = store.insert(Box::new(|_| 7.0));
+        let b = store.insert(Box::new(|_| 7.0), None);
         assert_ne!(a, b);
+        assert_eq!(store.indefinite_fallback(a), None);
+        assert_eq!(store.indefinite_fallback(b), None);
         assert_eq!(store.resolve(a, 100.0), 0.0);
         assert_eq!(store.resolve(b, 100.0), 7.0);
         assert_eq!(b.to_bits() & 0b111, 0);
@@ -123,9 +135,10 @@ mod tests {
     #[test]
     fn clones_keep_their_closures() {
         let mut store = CalcStore::default();
-        let a = store.insert(Box::new(|basis| basis * 0.5));
+        let a = store.insert(Box::new(|basis| basis * 0.5), Some(30.0));
         let mut copy = store.clone();
         store.remove(a);
         assert_eq!(copy.resolve(a, 100.0), 50.0);
+        assert_eq!(copy.indefinite_fallback(a), Some(30.0));
     }
 }

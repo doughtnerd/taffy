@@ -25,8 +25,8 @@ use crate::util::sys::{Box, ChildrenVec, Vec, new_const_children_vec, new_vec_wi
 
 use crate::CacheTree;
 use crate::compute::{
-    compute_cached_layout, compute_hidden_layout, compute_leaf_layout, compute_oof_layout, compute_root_layout,
-    round_layout,
+    compute_cached_layout, compute_hidden_layout, compute_leaf_layout_with_calc, compute_oof_layout,
+    compute_root_layout, round_layout,
 };
 
 #[cfg(feature = "block_layout")]
@@ -170,6 +170,17 @@ impl CalcResolver<'_> {
             let _ = (handle, basis);
             0.0
         }
+    }
+
+    /// Resolves a maximum-size `calc()`, using its registered fallback if the basis is indefinite.
+    pub fn resolve_max_size(&self, handle: CalcHandle, basis: Option<f32>) -> Option<f32> {
+        if let Some(basis) = basis {
+            return Some(self.resolve(handle, basis));
+        }
+        #[cfg(feature = "calc")]
+        return self.calcs.borrow().indefinite_fallback(handle);
+        #[cfg(not(feature = "calc"))]
+        None
     }
 }
 
@@ -443,6 +454,11 @@ where
     #[cfg(feature = "calc")]
     fn resolve_calc_value(&self, val: CalcHandle, basis: f32) -> f32 {
         self.taffy.calcs.borrow_mut().resolve(val, basis)
+    }
+
+    #[cfg(feature = "calc")]
+    fn resolve_max_size_calc(&self, val: CalcHandle, basis: Option<f32>) -> Option<f32> {
+        CalcResolver { calcs: &self.taffy.calcs }.resolve_max_size(val, basis)
     }
 
     #[inline(always)]
@@ -732,10 +748,30 @@ impl<NodeContext> TaffyTree<NodeContext> {
     where
         F: FnMut(f32) -> f32 + Clone + 'static,
     {
-        LengthPercentage::calc(self.calcs.get_mut().insert(crate::util::sys::Box::new(calc)))
+        self.register_calc(calc, None)
     }
 
-    /// Removes the `calc()` closure a style value from [`new_calc`](Self::new_calc) refers to (`value.into_raw()`), and
+    /// Like [`new_calc`](Self::new_calc), with an absolute fallback when used in `max_size` without a percentage basis.
+    ///
+    /// A definite basis, including zero, always goes through the closure. Other properties ignore the fallback.
+    #[cfg(feature = "calc")]
+    pub fn new_calc_with_fallback<F>(&mut self, calc: F, fallback: f32) -> LengthPercentage
+    where
+        F: FnMut(f32) -> f32 + Clone + 'static,
+    {
+        self.register_calc(calc, Some(fallback))
+    }
+
+    /// Stores the closure and its optional absolute maximum.
+    #[cfg(feature = "calc")]
+    fn register_calc<F>(&mut self, calc: F, fallback: Option<f32>) -> LengthPercentage
+    where
+        F: FnMut(f32) -> f32 + Clone + 'static,
+    {
+        LengthPercentage::calc(self.calcs.get_mut().insert(crate::util::sys::Box::new(calc), fallback))
+    }
+
+    /// Removes the `calc()` closure a registered style value refers to (`value.into_raw()`), and
     /// returns whether the tree held it
     #[cfg(feature = "calc")]
     pub fn remove_calc(&mut self, value: CompactLength) -> bool {
@@ -1055,7 +1091,7 @@ impl<NodeContext> TaffyTree<NodeContext> {
     }
 
     /// Like [`compute_layout_with_measure`](Self::compute_layout_with_measure), but the measure function also gets a
-    /// [`CalcResolver`] to pass to [`compute_leaf_layout`], so `calc()` in the leaf's own style resolves
+    /// [`CalcResolver`] to pass to [`compute_leaf_layout_with_calc`], so `calc()` in the leaf's own style resolves
     pub fn compute_layout_with_measure_and_calc<MeasureFunction>(
         &mut self,
         node_id: NodeId,
@@ -1077,7 +1113,12 @@ impl<NodeContext> TaffyTree<NodeContext> {
     /// Updates the stored layout of the provided `node` and its children
     pub fn compute_layout(&mut self, node: NodeId, available_space: Size<AvailableSpace>) -> Result<(), TaffyError> {
         self.compute_layout_with_measure_and_calc(node, available_space, |inputs, _, _, style, calc| {
-            compute_leaf_layout(inputs, style, |handle, basis| calc.resolve(handle, basis), |_, _| Size::ZERO)
+            compute_leaf_layout_with_calc(
+                inputs,
+                style,
+                |handle, basis| calc.resolve_max_size(handle, basis),
+                |_, _| Size::ZERO,
+            )
         })
     }
 
@@ -1093,7 +1134,12 @@ impl<NodeContext> TaffyTree<NodeContext> {
         TaffyView {
             taffy: self,
             measure_function: |inputs, _, _, style, calc: CalcResolver<'_>| {
-                compute_leaf_layout(inputs, style, |handle, basis| calc.resolve(handle, basis), |_, _| Size::ZERO)
+                compute_leaf_layout_with_calc(
+                    inputs,
+                    style,
+                    |handle, basis| calc.resolve_max_size(handle, basis),
+                    |_, _| Size::ZERO,
+                )
             },
         }
     }
@@ -1113,7 +1159,7 @@ mod tests {
         node_context: Option<&mut Size<f32>>,
         style: &Style,
     ) -> LayoutOutput {
-        compute_leaf_layout(
+        crate::compute_leaf_layout(
             inputs,
             style,
             |_, _| 0.0,

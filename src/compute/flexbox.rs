@@ -219,10 +219,6 @@ struct AlgoConstants {
     /// it is indefinite for the purposes of resolving percentage sizes of items and collecting items
     /// into flex lines. See <https://www.w3.org/TR/css-flexbox-1/#definite-sizes>.
     known_main_size_is_definite: bool,
-    /// Whether the known cross size of the node (if any) is definite. This is `false` when a parent
-    /// imposes a cross size on this node that is derived from the node's own content, in which case
-    /// it is indefinite for the purposes of resolving percentage sizes of items.
-    known_cross_size_is_definite: bool,
     /// Whether the node has a known main size which is definite (as of the start of layout,
     /// before the main size is determined from the node's contents)
     has_definite_main_size: bool,
@@ -236,6 +232,13 @@ struct AlgoConstants {
 }
 
 impl AlgoConstants {
+    /// The inner dimensions that were definite when flex items were generated.
+    fn definite_inner_size(&self) -> Size<Option<f32>> {
+        self.node_inner_size
+            .with_main(self.dir, self.node_inner_size.main(self.dir).filter(|_| self.has_definite_main_size))
+            .with_cross(self.dir, self.node_inner_size.cross(self.dir).filter(|_| self.has_definite_cross_size))
+    }
+
     /// When a multi-line container requests a minimum number of lines (`flex-line-count`),
     /// definite cross-axis available space for measuring items is divided between the requested
     /// number of lines (after subtracting the cross-axis gaps between them).
@@ -276,11 +279,8 @@ pub fn compute_flexbox_layout(
         .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
-    let max_size = style
-        .max_size()
-        .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-        .maybe_apply_aspect_ratio(aspect_ratio)
-        .maybe_add(box_sizing_adjustment);
+    let max_size =
+        tree.resolve_max_size_for_layout(style.max_size(), inputs, aspect_ratio).maybe_add(box_sizing_adjustment);
     let clamped_style_size = if inputs.sizing_mode == SizingMode::InherentSize {
         style
             .size()
@@ -338,6 +338,8 @@ pub fn compute_flexbox_layout(
         tree,
         node,
         LayoutInput { known_dimensions: styled_based_known_dimensions, known_dimensions_are_definite, ..inputs },
+        min_size,
+        max_size,
     );
 
     // Layout containment suppresses the box's baseline for baseline-alignment purposes
@@ -349,7 +351,13 @@ pub fn compute_flexbox_layout(
 }
 
 /// Compute a preliminary size for an item
-fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inputs: LayoutInput) -> LayoutOutput {
+fn compute_preliminary(
+    tree: &mut impl LayoutFlexboxContainer,
+    node: NodeId,
+    inputs: LayoutInput,
+    min_size: Size<Option<f32>>,
+    max_size: Size<Option<f32>>,
+) -> LayoutOutput {
     let LayoutInput { known_dimensions, parent_size, available_space, run_mode, .. } = inputs;
 
     // Define some general constants we will need for the remainder of the algorithm.
@@ -359,6 +367,8 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
         known_dimensions,
         inputs.known_dimensions_are_definite,
         parent_size,
+        min_size,
+        max_size,
     );
 
     // A container with no children has no flex items or lines, so its size follows directly
@@ -669,6 +679,8 @@ fn compute_constants(
     known_dimensions: Size<Option<f32>>,
     known_dimensions_are_definite: Size<bool>,
     parent_size: Size<Option<f32>>,
+    min_size: Size<Option<f32>>,
+    max_size: Size<Option<f32>>,
 ) -> AlgoConstants {
     let dir = style.flex_direction();
     let is_row = dir.is_row();
@@ -681,12 +693,8 @@ fn compute_constants(
     #[cfg(feature = "flexbox_balance")]
     let line_count = if is_wrap { Some(style.flex_line_count().max(1)) } else { None };
 
-    let aspect_ratio = style.aspect_ratio();
     let padding = style.padding().resolve_or_zero(parent_size.width, |val, basis| tree.calc(val, basis));
     let border = style.border().resolve_or_zero(parent_size.width, |val, basis| tree.calc(val, basis));
-    let padding_border_sum = padding.sum_axes() + border.sum_axes();
-    let box_sizing_adjustment =
-        if style.box_sizing() == BoxSizing::ContentBox { padding_border_sum } else { Size::ZERO };
 
     // `normal` behaves as `stretch` for flex items. This is resolved once here so that
     // items with an `align_self` of `None`, which defer to this value, are also resolved.
@@ -745,8 +753,7 @@ fn compute_constants(
     let node_inner_size = node_outer_size.maybe_sub(content_box_inset.sum_axes());
     let known_main_size_is_definite = known_dimensions_are_definite.main(dir);
     let has_definite_main_size = known_main_size_is_definite && known_dimensions.main(dir).is_some();
-    let known_cross_size_is_definite = known_dimensions_are_definite.cross(dir);
-    let has_definite_cross_size = known_cross_size_is_definite && known_dimensions.cross(dir).is_some();
+    let has_definite_cross_size = known_dimensions_are_definite.cross(dir) && known_dimensions.cross(dir).is_some();
     let gap = style.gap().resolve_or_zero(node_inner_size.or(Size::zero()), |val, basis| tree.calc(val, basis));
 
     let container_size = Size::zero();
@@ -763,16 +770,8 @@ fn compute_constants(
         is_balance,
         #[cfg(feature = "flexbox_balance")]
         line_count,
-        min_size: style
-            .min_size()
-            .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .maybe_add(box_sizing_adjustment),
-        max_size: style
-            .max_size()
-            .maybe_resolve(parent_size, |val, basis| tree.calc(val, basis))
-            .maybe_apply_aspect_ratio(aspect_ratio)
-            .maybe_add(box_sizing_adjustment),
+        min_size,
+        max_size,
         border,
         gap,
         content_box_inset,
@@ -788,7 +787,6 @@ fn compute_constants(
         node_outer_size,
         node_inner_size,
         known_main_size_is_definite,
-        known_cross_size_is_definite,
         has_definite_main_size,
         has_definite_cross_size,
         container_size,
@@ -832,13 +830,7 @@ fn generate_anonymous_flex_items(
     // Percentage sizes of items resolve against the container's inner size, but only if that size
     // is definite. A known size which is derived from the container's own content is treated as
     // indefinite here. (Only a height can be indefinite: a known width is always definite.)
-    let mut percent_resolution_size = constants.node_inner_size;
-    if !constants.known_main_size_is_definite {
-        percent_resolution_size.set_main(constants.dir, None);
-    }
-    if !constants.known_cross_size_is_definite {
-        percent_resolution_size.set_cross(constants.dir, None);
-    }
+    let percent_resolution_size = constants.definite_inner_size();
 
     // Allocate once, for the child count, when the first item is generated (some children may not generate one)
     let child_count = tree.child_count(node);
@@ -874,9 +866,8 @@ fn generate_anonymous_flex_items(
                     .min_size()
                     .maybe_resolve(percent_resolution_size, |val, basis| tree.calc(val, basis))
                     .maybe_add(box_sizing_adjustment),
-                max_size: child_style
-                    .max_size()
-                    .maybe_resolve(percent_resolution_size, |val, basis| tree.calc(val, basis))
+                max_size: tree
+                    .resolve_max_size(child_style.max_size(), percent_resolution_size)
                     .maybe_add(box_sizing_adjustment),
                 aspect_ratio,
 
@@ -1066,8 +1057,7 @@ fn determine_flex_base_size(
         // Percentage flex basis values resolve against the container's inner main size, but only
         // if that size is definite. A known main size which is derived from the container's own
         // content is treated as indefinite here.
-        let percent_resolution_main_size =
-            if constants.known_main_size_is_definite { constants.node_inner_size.main(dir) } else { None };
+        let percent_resolution_main_size = constants.definite_inner_size().main(dir);
         let flex_basis_style = child_style.flex_basis();
         let flex_basis = flex_basis_style
             .maybe_resolve(percent_resolution_main_size, |val, basis| tree.calc(val, basis))
@@ -2292,9 +2282,12 @@ fn determine_used_cross_size(
                     // (its width) on all four sides, not against its height for the top/bottom sides
                     let box_sizing_adjustment = child.box_sizing_adjustment(&child_style);
 
-                    let max_size_ignoring_aspect_ratio = child_style
-                        .max_size()
-                        .maybe_resolve(constants.node_inner_size, |val, basis| tree.calc(val, basis))
+                    let max_size_ignoring_aspect_ratio = tree
+                        .resolve_max_size_after_layout(
+                            child_style.max_size(),
+                            constants.node_inner_size,
+                            constants.definite_inner_size(),
+                        )
                         .maybe_add(box_sizing_adjustment);
 
                     (line_cross_size - child.margin.cross_axis_sum(constants.dir)).max(0.0).maybe_clamp(

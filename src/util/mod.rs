@@ -4,6 +4,9 @@ mod resolve;
 pub(crate) mod sys;
 
 pub use math::MaybeMath;
+#[cfg(feature = "grid")]
+pub(crate) use resolve::resolve_length_percentage_auto;
+pub(crate) use resolve::resolve_max_size;
 pub use resolve::{MaybeResolve, ResolveOrZero};
 
 #[cfg(feature = "grid")]
